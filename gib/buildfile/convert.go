@@ -109,33 +109,23 @@ func Convert(spec *BuildFileSpec, contextDir string, opts *ConvertOptions) (*gib
 }
 
 // baseImageBuilder resolves tar:// and oci:// paths from the working
-// directory. For either local source, platforms select from an index
-// but leave a single image alone, as Jib does for tarballs.
+// directory. Every source must provide all requested platforms.
 func baseImageBuilder(from *BaseImageSpec, opts *ConvertOptions) (*gib.ContainerBuilder, error) {
 	if from == nil {
 		return gib.FromScratch(), nil
 	}
+	var builder *gib.ContainerBuilder
 	image := from.Image
 	if ref, ok := strings.CutPrefix(image, "docker://"); ok {
 		if _, err := name.ParseReference(ref); err != nil {
 			return nil, fmt.Errorf("Invalid image reference: %s", ref) //nolint:staticcheck // Jib's message
 		}
-		return gib.FromImage(gib.DockerDaemonSource(ref)), nil
-	}
-	if scheme, path, ok := strings.Cut(image, "://"); ok && (scheme == "tar" || scheme == "oci") {
-		var platforms []gib.Platform
-		for _, pl := range from.Platforms {
-			platforms = append(platforms, gib.Platform{Architecture: pl.Architecture, OS: pl.OS})
-		}
-		selectPlatforms := gib.WithIndexPlatforms(platforms...)
-		if scheme == "oci" {
-			return gib.FromImage(gib.OCISource(path, selectPlatforms)), nil
-		}
-		return gib.FromImage(gib.TarSource(path, selectPlatforms)), nil
-	}
-	ref := strings.TrimPrefix(image, "registry://")
-	var builder *gib.ContainerBuilder
-	if ref == "scratch" {
+		builder = gib.FromImage(gib.DockerDaemonSource(ref))
+	} else if path, ok := strings.CutPrefix(image, "tar://"); ok {
+		builder = gib.FromImage(gib.TarSource(path))
+	} else if path, ok := strings.CutPrefix(image, "oci://"); ok {
+		builder = gib.FromImage(gib.OCISource(path))
+	} else if ref := strings.TrimPrefix(image, "registry://"); ref == "scratch" {
 		builder = gib.FromScratch()
 	} else {
 		if _, err := name.ParseReference(ref); err != nil {

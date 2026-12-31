@@ -17,10 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These are Jib's platform rules, from its PlatformChecker,
-// PullBaseImageStep and StepsRunner: what Jib builds, gib builds the
-// same; where Jib refuses, gib refuses with Jib's message.
-
 func scratchFor(platforms ...string) *ContainerBuilder {
 	b := FromScratch().SetEntrypoint("/app")
 	for _, p := range platforms {
@@ -58,32 +54,30 @@ func TestPlatform_ATarballTargetTakesOnePlatform(t *testing.T) {
 	require.EqualError(t, err, "multi-platform image building not supported when building a local tar image")
 }
 
-func TestPlatform_ASingleImageBaseIsForOnePlatform(t *testing.T) {
-	base, err := tarOf(t, scratchFor("arm64"))
+func TestPlatform_SingleImageRequiresEveryRequestedPlatform(t *testing.T) {
+	dir := t.TempDir()
+	buildOCI(t, scratchFor("arm64"), dir)
+	tar, err := tarOf(t, scratchFor("arm64"))
 	require.NoError(t, err)
-
-	_, err = tarOf(t, FromImage(TarSource(base)).AddPlatform("arm64", "linux").AddPlatform("amd64", "linux"))
-	require.ErrorContains(t, err, "cannot build for multiple platforms since the base image '"+base+"' is not a manifest list.")
-}
-
-func TestPlatform_ASingleImageBaseOfAnotherNamedPlatformIsRefused(t *testing.T) {
-	base, err := tarOf(t, scratchFor("amd64"))
+	img, err := tarball.ImageFromPath(tar, nil)
 	require.NoError(t, err)
-
-	_, err = tarOf(t, FromImage(TarSource(base)).AddPlatform("arm64", "linux"))
-	require.ErrorContains(t, err, "the configured platform (arm64/linux) doesn't match the platform (amd64/linux) of the base image ("+base+")")
-}
-
-func TestPlatform_ASingleImageBaseIsKeptForTheDefaultPlatform(t *testing.T) {
-	base, err := tarOf(t, scratchFor("arm64"))
+	ref, err := name.ParseReference(serve(t) + "/acme/base:1")
 	require.NoError(t, err)
+	require.NoError(t, remote.Write(ref, img))
 
-	for _, b := range []*ContainerBuilder{FromImage(TarSource(base)), FromImage(TarSource(base)).AddPlatform("amd64", "linux")} {
-		file, err := tarOf(t, b.SetEntrypoint("/app"))
+	for _, source := range []ImageSource{RegistrySource(ref.Name()), TarSource(tar), OCISource(dir)} {
+		file, err := tarOf(t, FromImage(source))
 		require.NoError(t, err)
-		img, err := tarball.ImageFromPath(file, nil)
+		out, err := tarball.ImageFromPath(file, nil)
 		require.NoError(t, err)
-		assert.Equal(t, "linux/arm64", platformOf(t, img))
+		assert.Equal(t, "linux/arm64", platformOf(t, out))
+
+		_, err = tarOf(t, FromImage(source).AddPlatform("arm64", "linux").AddPlatform("amd64", "linux"))
+		require.ErrorContains(t, err, "linux/amd64")
+		_, err = tarOf(t, FromImage(source).AddPlatform("arm64", "windows"))
+		require.ErrorContains(t, err, "windows/arm64")
+		_, err = tarOf(t, FromImage(source).AddPlatform("amd64", "linux"))
+		require.ErrorContains(t, err, "linux/amd64")
 	}
 }
 
@@ -227,10 +221,9 @@ func TestPlatform_AttestationsDoNotCountAsAnotherPlatform(t *testing.T) {
 	raw, err := json.Marshal(idx)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.json"), raw, 0o644))
-	amd := WithIndexPlatforms(Platform{OS: "linux", Architecture: "amd64"})
-	for _, src := range []ImageSource{OCISource(dir, amd), TarSource(tarDir(t, dir), amd)} {
-		result := buildOCI(t, FromImage(src), t.TempDir())
-		assert.Equal(t, built.Digest, result.Digest)
+	for _, src := range []ImageSource{OCISource(dir), TarSource(tarDir(t, dir))} {
+		got := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, built.Digest, got.Digest)
 	}
 }
 
